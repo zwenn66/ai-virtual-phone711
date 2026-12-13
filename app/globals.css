@@ -44,3 +44,12 @@
   --font-size-lg: 17px;  --font-size-xl: 20px;
   --font-size-2xl: 24px; --font-size-3xl: 30px;
 }
+
+/* Hide the Netlify public badge HUD. The free tier has no built-in off switch;
+   the edge-injected script mounts a fixed iframe #nl-badge-frame (public badge)
+   or #nl-hud-frame (owner HUD). This only hides that container and does not
+   affect the app's own inline scripts. */
+#nl-badge-frame,
+#nl-hud-frame {
+  display: none !important;
+}
