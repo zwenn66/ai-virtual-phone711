@@ -6,7 +6,7 @@ export default {
     id: "listen-together",
     name: "一起听",
     apiVersion: 1,
-    version: "1.0.0",
+    version: "1.1.0",
     author: "小坊",
     description: "和角色一起听歌：黑胶唱片、心跳波形、聊天选歌、氛围动效",
     permissions: ["chat.read", "ai", "ui", "storage", "network"],
@@ -46,7 +46,9 @@ export default {
     const ecgColor = () => { const v = setting("ecgColor", "silver"); if (v === "custom") return String(setting("ecgCustom", "#e58aa6")).trim() || "#e58aa6"; return ECG_COLORS[v] || ECG_COLORS.silver; };
 
     // ───────────────────────── 宿主音乐桥接 ─────────────────────────
-    function isBridgeLike(v) { return !!v && typeof v === "object" && typeof v.playByQuery === "function" && typeof v.getState === "function" && typeof v.pause === "function"; }
+    // 宿主 MusicProvider 通过 React Context 下发 value（playTrack/pause/resume/next/prev/currentTime…）。
+    // 沿 fiber 树找到形状匹配的 Context Provider / hooks 值。
+    function isBridgeLike(v) { return !!v && typeof v === "object" && typeof v.playTrack === "function" && typeof v.pause === "function" && typeof v.resume === "function"; }
     function getFiberRoot() {
       const rootEl = document.getElementById("__next") || document.body.firstElementChild;
       if (!rootEl) return null;
@@ -192,7 +194,9 @@ export default {
 .lt-tab:first-child{border-radius:999px 0 0 999px}
 .lt-tab:last-child{border-radius:0 999px 999px 0}
 .lt-tab.on{background:rgba(255,255,255,.16)}
-.lt-chat{position:absolute;left:0;right:0;bottom:0;display:flex;flex-direction:column;gap:10px;padding:14px 16px calc(env(safe-area-inset-bottom,20px) + 14px);background:linear-gradient(to top,rgba(20,18,24,.96) 60%,rgba(20,18,24,0));animation:lt-fadein .35s ease both}
+.lt-chat{position:absolute;left:0;right:0;bottom:0;display:flex;flex-direction:column;gap:10px;padding:14px 16px calc(env(safe-area-inset-bottom,20px) + 14px);background:linear-gradient(to top,rgba(20,18,24,.98) 75%,rgba(20,18,24,0));animation:lt-fadein .35s ease both;z-index:2}
+.lt-chat-bar{display:flex;justify-content:center}
+.lt-chat-fold{border:none;background:rgba(255,255,255,.08);color:rgba(255,255,255,.7);font-size:12px;padding:5px 14px;border-radius:999px;cursor:pointer}
 .lt-chat-empty{text-align:center;opacity:.8;padding:8px 0 2px}
 .lt-chat-empty b{display:block;font-size:14px;margin-bottom:4px}
 .lt-chat-empty span{font-size:12px;opacity:.75}
@@ -318,8 +322,9 @@ export default {
         const b = ensureBridge();
         const disc = $(".lt-disc"), arm = $(".lt-tonearm"), btn = $(".lt-ctrl.play");
         const bar = $(".lt-bar-fill"), knob = $(".lt-bar-knob"), cur = $(".lt-cur"), dur = $(".lt-dur");
-        if (!b) { $(".lt-title").textContent = "正在连接播放器…"; $(".lt-artist").textContent = "若长时间停在这里：先打开音乐 APP 随便播一首，再回来"; return; }
-        const s = b.getState(); const t = s.currentTrack; const playing = !!s.isPlaying;
+        if (!b) { $(".lt-title").textContent = "正在连接播放器…"; $(".lt-artist").textContent = "若一直停在这里：退出再进一次聊天，或刷新页面"; return; }
+        // Context value 没有 getState：直接读属性
+        const t = b.currentTrack; const playing = !!b.isPlaying;
         disc.classList.toggle("playing", playing); disc.classList.toggle("paused", !playing); arm.classList.toggle("playing", playing);
         btn.textContent = playing ? "❚❚" : "▶";
         if (t) {
@@ -336,10 +341,10 @@ export default {
             saveState({ history: hist.slice(0, 50) });
             if (sheet === "queue") renderSheet();
           }
-          const d = s.duration || (t.duration || 0);
-          const pct = d > 0 ? Math.min(100, (s.currentTime / d) * 100) : 0;
+          const d = b.duration || (t.duration || 0);
+          const pct = d > 0 ? Math.min(100, (b.currentTime / d) * 100) : 0;
           bar.style.width = `${pct}%`; knob.style.left = `${pct}%`;
-          cur.textContent = fmtTime(s.currentTime); dur.textContent = fmtTime(d);
+          cur.textContent = fmtTime(b.currentTime); dur.textContent = fmtTime(d);
         } else {
           $(".lt-title").textContent = "还没有在听"; $(".lt-artist").textContent = "选一首歌，或让 TA 帮你挑";
           bar.style.width = "0%"; knob.style.left = "0%"; cur.textContent = "0:00"; dur.textContent = "0:00";
@@ -363,7 +368,7 @@ export default {
         } catch { /* ignore */ }
       }
       const lyricTimer = ctx.system.timers.setInterval(() => {
-        const b = ensureBridge(); if (!b) return; const t = b.getState().currentTrack; if (!t) return;
+        const b = ensureBridge(); if (!b) return; const t = b.currentTrack; if (!t) return;
         if (t.id !== lyricKey) { lyricKey = t.id; loadLyric(t); }
       }, 1200);
 
@@ -372,20 +377,25 @@ export default {
         if (!b) return toast("播放器还没准备好，先去音乐 APP 播放一首歌");
         const track = { id: String(song.id).startsWith("netease_") ? String(song.id) : `netease_${song.id}`, title: song.name || song.title, artist: song.artists || song.artist || "", duration: (song.duration || 0) / (song.duration > 10000 ? 1000 : 1), coverUrl: song.coverUrl || "", lyrics: "", liked: false, addedAt: new Date().toISOString() };
         if (!queue.some((q) => q.id === track.id)) queue.unshift({ id: track.id, name: track.title, artists: track.artist, coverUrl: track.coverUrl });
-        b.playTrack(track).then((r) => { if (r && !r.ok) toast(r.message || "播放失败"); else { lastTrackKey = ""; renderPlayerState(); } }).catch((e) => toast(e?.message || "播放失败"));
+        toast(`正在播放「${track.title}」…`);
+        try { b.playTrack(track); lastTrackKey = ""; ctx.system.timers.setTimeout(renderPlayerState, 800); }
+        catch (e) { toast(e?.message || "播放失败"); }
       }
-      function playQuery(q) {
+      async function playQuery(q) {
         const b = ensureBridge();
         if (!b) return toast("播放器还没准备好");
         toast(`正在找「${q}」…`);
-        b.playByQuery(q).then((r) => { if (!r.ok) toast(r.message || "没找到可播放的歌"); else { lastTrackKey = ""; renderPlayerState(); } }).catch((e) => toast(e?.message || "播放失败"));
+        const r = await neteaseSearch(q, 5);
+        if (disposed) return;
+        if (!r.ok || !r.songs.length) return toast(r.error || `没找到「${q}」`);
+        playSong(r.songs[0]);
       }
 
       function renderChat() {
         const box = $(".lt-chat");
         if (tab !== "chat") { box.hidden = true; return; }
         box.hidden = false;
-        box.innerHTML = `${chatLog.length === 0 ? `<div class="lt-chat-empty"><b>这一首歌还很安静</b><span>可以在此刻留下一张歌笺，或听听 TA 想说什么</span></div>` : `<div class="lt-chat-log">${chatLog.map((m) => `<div class="lt-msg ${m.role}">${esc(m.text)}</div>`).join("")}</div>`}<div class="lt-input"><input type="text" placeholder="说点什么，或让 TA 选歌…" maxlength="200"><button class="lt-send" aria-label="发送">➤</button></div>`;
+        box.innerHTML = `<div class="lt-chat-bar"><button class="lt-chat-fold" data-act="chat-fold">▾ 收起对话</button></div>${chatLog.length === 0 ? `<div class="lt-chat-empty"><b>这一首歌还很安静</b><span>可以在此刻留下一张歌笺，或听听 TA 想说什么</span></div>` : `<div class="lt-chat-log">${chatLog.map((m) => `<div class="lt-msg ${m.role}">${esc(m.text)}</div>`).join("")}</div>`}<div class="lt-input"><input type="text" placeholder="说点什么，或让 TA 选歌…" maxlength="200"><button class="lt-send" aria-label="发送">➤</button></div>`;
         const log = $(".lt-chat-log"); if (log) log.scrollTop = log.scrollHeight;
         const input = $(".lt-input input");
         const send = () => { const text = input.value.trim(); if (!text) return; input.value = ""; handleUserSay(text); };
@@ -395,7 +405,7 @@ export default {
 
       async function handleUserSay(text) {
         chatLog.push({ role: "me", text }); renderChat();
-        const now = ensureBridge()?.getState?.().currentTrack;
+        const now = ensureBridge()?.currentTrack;
         const songDesc = now ? `《${now.title}》-${now.artist || "未知歌手"}` : "（当前没有在播放的歌）";
         const taName = character?.name || "TA";
         const persona = (() => { try { return ctx.data.characters.get(character?.id)?.persona || ""; } catch { return ""; } })();
@@ -426,7 +436,8 @@ export default {
 
       function songRow(s, curId) {
         const favs = loadState().favorites;
-        const on = favs.some((f) => String(f.id) === String(s.id));
+        const nidForFav = String(s.id).startsWith("netease_") ? String(s.id) : `netease_${s.id}`;
+        const on = favs.some((f) => String(f.id) === nidForFav);
         const nid = String(s.id).startsWith("netease_") ? String(s.id) : `netease_${s.id}`;
         const payload = encodeURIComponent(JSON.stringify({ id: nid, name: s.name || s.title, artists: s.artists || s.artist || "", coverUrl: s.coverUrl || "", duration: s.duration || 0 }));
         return `<div class="lt-row ${curId === nid ? "now" : ""}" data-play="${payload}">${s.coverUrl ? `<img src="${esc(s.coverUrl)}" alt="" loading="lazy">` : `<div class="lt-cover-ph">♫</div>`}<div class="lt-row-info"><div class="lt-row-title">${esc(s.name || s.title)}</div><div class="lt-row-artist">${esc(s.artists || s.artist || "")}</div></div><button class="lt-row-act ${on ? "fav-on" : ""}" data-fav="${payload}">${on ? "♥" : "♡"}</button></div>`;
@@ -469,7 +480,7 @@ export default {
           else if (!searchResults.songs.length) list.innerHTML = `<div class="lt-empty">搜索中…或没找到结果</div>`;
           else list.innerHTML = searchResults.songs.map((s) => songRow(s, "")).join("");
         } else if (rows && rows.length) {
-          const curId = ensureBridge()?.getState?.().currentTrack?.id;
+          const curId = ensureBridge()?.currentTrack?.id;
           list.innerHTML = rows.map((s) => songRow(s, curId)).join("");
         } else list.innerHTML = `<div class="lt-empty">${isFav ? "还没有收藏" : "队列是空的，去搜索点一首吧"}</div>`;
         list.insertAdjacentHTML("beforeend", `<button class="lt-end" data-act="appearance" style="color:rgba(255,255,255,.75)">⚙ 一起听外观</button>`);
@@ -517,13 +528,17 @@ export default {
           const act = t.dataset.act, tb = t.dataset.tab;
           if (tb) { tab = tb; $$(".lt-tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === tab)); renderChat(); return; }
           if (act === "close") close();
+          else if (act === "chat-fold") { tab = "music"; $(".lt-tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === tab)); renderChat(); }
           else if (act === "more") { sheet = "queue"; sheetTab = "queue"; renderSheet(); }
           else if (act === "appearance") { sheet = "appearance"; renderSheet(); }
           else if (act === "sheet-close") { sheet = null; renderSheet(); }
-          else if (act === "toggle") { const b = ensureBridge(); if (!b) return toast("播放器还没准备好"); if (b.getState().isPlaying) b.pause(); else b.resume(); ctx.system.timers.setTimeout(renderPlayerState, 200); }
+          else if (act === "toggle") { const b = ensureBridge(); if (!b) return toast("播放器还没准备好"); if (b.isPlaying) b.pause(); else b.resume(); ctx.system.timers.setTimeout(renderPlayerState, 200); }
           else if (act === "next" || act === "prev") { const b = ensureBridge(); if (!b) return toast("播放器还没准备好"); if (act === "next") b.next(); else b.prev(); ctx.system.timers.setTimeout(renderPlayerState, 600); }
+          return;
         }
-        if (sheet && (e.target === root || e.target.classList.contains("lt-sheet"))) { sheet = null; renderSheet(); }
+        // 点空白处：收起底部面板 / 收起对话层
+        if (sheet) { sheet = null; renderSheet(); return; }
+        if (tab === "chat" && !e.target.closest(".lt-chat")) { tab = "music"; $(".lt-tab").forEach((x) => x.classList.toggle("on", x.dataset.tab === tab)); renderChat(); }
       });
 
       ui = { close, _root: root };
@@ -544,7 +559,7 @@ export default {
 
     ctx.hooks.on("session.opened", (p) => { if (p?.sessionId) currentSessionId = p.sessionId; });
 
-    ctx.system.log("[一起听] v1.0.0 已装载：聊天「+」面板 → 一起听");
+    ctx.system.log("[一起听] v1.1.0 已装载：聊天「+」面板 → 一起听");
     return () => { if (ui) { try { ui.close(); } catch { /* ignore */ } } };
   },
 };
